@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Kids Word Quest</string>
+    <string name="title_activity_main">Kids Word Quest</string>
+    <string name="package_name">com.kids.wordquest</string>
+    <string name="custom_url_scheme">com.kids.wordquest</string>
+</resources>
