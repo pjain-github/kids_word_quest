@@ -20,6 +20,9 @@ export interface WordInfo {
   displayWord: string; // May have hidden letters like "A_PL_"
   meaning: string;
   found: boolean;
+  hintRevealed: boolean;
+  wordRevealed: boolean;
+  color: string;
   startPos?: { r: number; c: number };
   endPos?: { r: number; c: number };
 }
@@ -66,6 +69,9 @@ export function generateLevel(level: number, dictionary: Record<string, string>)
 
   const grid: string[][] = Array(rows).fill(null).map(() => Array(cols).fill(''));
   const wordInfos: WordInfo[] = [];
+  
+  const WORD_COLORS = ['#f87171', '#fb923c', '#fbbf24', '#a3e635', '#34d399', '#22d3ee', '#818cf8', '#c084fc', '#f472b6'];
+  const shuffledColors = [...WORD_COLORS].sort(() => Math.random() - 0.5);
 
   // Place words in grid
   for (let word of selectedWords) {
@@ -77,8 +83,10 @@ export function generateLevel(level: number, dictionary: Record<string, string>)
       
       if (isWordWithHiddenLetters && hiddenCount > 0) {
         const indices = Array.from({ length: word.length }, (_, i) => i);
-        // Hide up to all letters as hiddenCount increases
-        for (let k = 0; k < Math.min(hiddenCount, word.length); k++) {
+        // Hide up to word.length - 2 letters to keep at least 2 visible
+        const maxToHide = Math.max(0, word.length - 2);
+        const toHide = Math.min(hiddenCount, maxToHide);
+        for (let k = 0; k < toHide; k++) {
           const randIdx = Math.floor(Math.random() * indices.length);
           const idxToHide = indices.splice(randIdx, 1)[0];
           displayWord = displayWord.substring(0, idxToHide) + '*' + displayWord.substring(idxToHide + 1);
@@ -90,6 +98,9 @@ export function generateLevel(level: number, dictionary: Record<string, string>)
         displayWord,
         meaning: dictionary[word],
         found: false,
+        hintRevealed: false,
+        wordRevealed: false,
+        color: shuffledColors[wordInfos.length % shuffledColors.length],
         startPos: placed.start,
         endPos: placed.end
       });

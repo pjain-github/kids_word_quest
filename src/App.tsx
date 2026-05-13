@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Lightbulb, Search, Trophy, ChevronRight, X, Volume2, VolumeX, Menu, RotateCcw, RefreshCw, Layers } from 'lucide-react';
+import { Lightbulb, Search, Trophy, ChevronRight, X, Volume2, VolumeX, Menu, RotateCcw, RefreshCw, Layers, Coins, Eye, PlaySquare, Clock } from 'lucide-react';
 import { App as CapacitorApp } from '@capacitor/app';
 
 import confetti from 'canvas-confetti';
@@ -18,7 +18,6 @@ const App: React.FC = () => {
   const [isSelecting, setIsSelecting] = useState(false);
   const [hintWord, setHintWord] = useState<WordInfo | null>(null);
   const [showHintModal, setShowHintModal] = useState(false);
-  const [revealedHint, setRevealedHint] = useState(false);
   const [levelComplete, setLevelComplete] = useState(false);
   const [showExitConfirmation, setShowExitConfirmation] = useState(false);
   const [isSoundEnabled, setIsSoundEnabled] = useState(true);
@@ -26,8 +25,33 @@ const App: React.FC = () => {
   const [showResetLevelConfirm, setShowResetLevelConfirm] = useState(false);
   const [showResetAppConfirm, setShowResetAppConfirm] = useState(false);
   const [showLevelSelect, setShowLevelSelect] = useState(false);
+  
+  const [coins, setCoins] = useState(100);
+  const [levelStartTime, setLevelStartTime] = useState(Date.now());
+  const [showAdPlaceholder, setShowAdPlaceholder] = useState(false);
+  const [multiplier, setMultiplier] = useState(1);
+  const [showEarnCoins, setShowEarnCoins] = useState(false);
+  const [firstTimeHidden, setFirstTimeHidden] = useState(false);
+  const [wordAdjective, setWordAdjective] = useState<{word: string, adj: string, isDifficult: boolean} | null>(null);
+  
+  const [timeElapsed, setTimeElapsed] = useState(0);
+  const [levelRewards, setLevelRewards] = useState({ base: 0, timeBonus: 0, total: 0 });
 
   const gridRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (levelComplete) return;
+    const interval = setInterval(() => {
+      setTimeElapsed(Math.floor((Date.now() - levelStartTime) / 1000));
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [levelStartTime, levelComplete]);
+
+  const formatTime = (seconds: number) => {
+    const m = Math.floor(seconds / 60).toString().padStart(2, '0');
+    const s = (seconds % 60).toString().padStart(2, '0');
+    return `${m}:${s}`;
+  };
 
   useEffect(() => {
     startLevel(levelNumber);
@@ -38,6 +62,14 @@ const App: React.FC = () => {
     setGameLevel(newLevel);
     setLevelComplete(false);
     setSelectedCells([]);
+    setLevelStartTime(Date.now());
+    setTimeElapsed(0);
+
+    // Check if it's the first time hidden letters appear
+    const hasHidden = newLevel.words.some(w => w.displayWord.includes('*'));
+    if (hasHidden && !firstTimeHidden && num > 1) {
+       setFirstTimeHidden(true);
+    }
   };
 
   const handleCellTouchStart = (r: number, c: number) => {
@@ -92,16 +124,41 @@ const App: React.FC = () => {
     );
 
     if (wordIdx !== -1) {
+      const w = gameLevel.words[wordIdx];
+      const wasHiddenInitially = w.word !== w.displayWord;
+      
       const updatedWords = [...gameLevel.words];
       updatedWords[wordIdx].found = true;
-      updatedWords[wordIdx].displayWord = updatedWords[wordIdx].word; // Reveal word if it had hidden letters
+      updatedWords[wordIdx].displayWord = updatedWords[wordIdx].word; 
       
       setGameLevel({ ...gameLevel, words: updatedWords });
       audioManager.playWordFound();
+
+      // Coin calculation and animation for word
+      let earned = 10;
+      let adj = "Good!";
+      let isDifficult = false;
+      
+      if (wasHiddenInitially && !w.wordRevealed && !w.hintRevealed) {
+          earned += 20; // Bonus for difficult words solved without revealing
+          adj = ["Awesome!", "Brilliant!", "Fantastic!"][Math.floor(Math.random()*3)];
+          isDifficult = true;
+      } else {
+          adj = ["Nice!", "Great!", "Good!"][Math.floor(Math.random()*3)];
+      }
+      
+      setCoins(prev => prev + earned);
+      setWordAdjective({ word: w.word, adj, isDifficult });
+      
+      setTimeout(() => setWordAdjective(null), 2000);
+
+      if (isDifficult) {
+          confetti({ particleCount: 50, spread: 60, origin: { y: 0.8 } }); // Cracker animation
+      }
       
       // Check if all found
       if (updatedWords.every(w => w.found)) {
-        handleLevelComplete();
+        setTimeout(handleLevelComplete, 500);
       }
     }
     
@@ -116,28 +173,81 @@ const App: React.FC = () => {
       spread: 70,
       origin: { y: 0.6 }
     });
+    
+    // Timer logic and coins
+    const timeTaken = Math.floor((Date.now() - levelStartTime) / 1000);
+    let timeBonus = 0;
+    if (timeTaken <= 15) timeBonus = 100;
+    else if (timeTaken <= 30) timeBonus = 50;
+    else if (timeTaken <= 60) timeBonus = 20;
+    else if (timeTaken <= 120) timeBonus = 10;
+    
+    const base = 50;
+    const total = base + timeBonus;
+    
+    setLevelRewards({ base, timeBonus, total });
+    setCoins(prev => prev + total);
+
+    // Random multiplier 2x-5x
+    setMultiplier(Math.floor(Math.random() * 4) + 2);
   };
 
   const openHint = (word: WordInfo) => {
     if (word.found) return;
     setHintWord(word);
-    setRevealedHint(false);
     setShowHintModal(true);
   };
 
-  const autoSolve = (word: string) => {
-    if (!gameLevel) return;
-    const wordIdx = gameLevel.words.findIndex(w => w.word === word);
-    if (wordIdx !== -1) {
-      const updatedWords = [...gameLevel.words];
-      updatedWords[wordIdx].found = true;
+  const handleGetHint = () => {
+    if (!hintWord || hintWord.hintRevealed) return;
+    if (coins >= 10) {
+      setCoins(prev => prev - 10);
+      const wordIdx = gameLevel!.words.findIndex(w => w.word === hintWord.word);
+      const updatedWords = [...gameLevel!.words];
+      updatedWords[wordIdx].hintRevealed = true;
+      setGameLevel({ ...gameLevel!, words: updatedWords });
+      setHintWord(updatedWords[wordIdx]);
+      audioManager.playHintRevealed();
+    } else {
+      setShowEarnCoins(true);
+    }
+  };
+
+  const handleRevealWord = () => {
+    if (!hintWord || hintWord.wordRevealed) return;
+    if (coins >= 20) {
+      setCoins(prev => prev - 20);
+      const wordIdx = gameLevel!.words.findIndex(w => w.word === hintWord.word);
+      const updatedWords = [...gameLevel!.words];
+      updatedWords[wordIdx].wordRevealed = true;
       updatedWords[wordIdx].displayWord = updatedWords[wordIdx].word;
-      setGameLevel({ ...gameLevel, words: updatedWords });
+      setGameLevel({ ...gameLevel!, words: updatedWords });
+      setHintWord(updatedWords[wordIdx]);
+      audioManager.playHintRevealed();
+    } else {
+      setShowEarnCoins(true);
+    }
+  };
+
+  const autoSolve = () => {
+    if (!hintWord) return;
+    if (coins >= 30) {
+      setCoins(prev => prev - 30);
+      const wordIdx = gameLevel!.words.findIndex(w => w.word === hintWord.word);
+      const updatedWords = [...gameLevel!.words];
+      updatedWords[wordIdx].found = true;
+      updatedWords[wordIdx].wordRevealed = true;
+      updatedWords[wordIdx].hintRevealed = true;
+      updatedWords[wordIdx].displayWord = updatedWords[wordIdx].word;
+      setGameLevel({ ...gameLevel!, words: updatedWords });
       setShowHintModal(false);
+      audioManager.playWordFound();
       
       if (updatedWords.every(w => w.found)) {
-        handleLevelComplete();
+        setTimeout(handleLevelComplete, 500);
       }
+    } else {
+      setShowEarnCoins(true);
     }
   };
 
@@ -146,9 +256,9 @@ const App: React.FC = () => {
   };
 
   const isCellFound = (r: number, c: number) => {
-    if (!gameLevel) return false;
-    return gameLevel.words.some(w => {
-      if (!w.found || !w.startPos || !w.endPos) return false;
+    if (!gameLevel) return null;
+    for (let w of gameLevel.words) {
+      if (!w.found || !w.startPos || !w.endPos) continue;
       
       const dr = w.endPos.r - w.startPos.r;
       const dc = w.endPos.c - w.startPos.c;
@@ -157,10 +267,45 @@ const App: React.FC = () => {
       const unitC = dc === 0 ? 0 : dc / Math.abs(dc);
 
       for (let i = 0; i <= dist; i++) {
-        if (w.startPos.r + i * unitR === r && w.startPos.c + i * unitC === c) return true;
+        if (w.startPos.r + i * unitR === r && w.startPos.c + i * unitC === c) {
+          return w.color;
+        }
       }
-      return false;
-    });
+    }
+    return null;
+  };
+
+  let tutorialCells: {r: number, c: number, delay: number}[] = [];
+  let swipeText = "Swipe across the letters to find the words above!";
+  
+  if (levelNumber <= 3 && !levelComplete && gameLevel) {
+    const tutorialWord = gameLevel.words.find(w => !w.found);
+    if (tutorialWord && tutorialWord.startPos && tutorialWord.endPos) {
+      const dr = tutorialWord.endPos.r - tutorialWord.startPos.r;
+      const dc = tutorialWord.endPos.c - tutorialWord.startPos.c;
+      const dist = Math.max(Math.abs(dr), Math.abs(dc));
+      const unitR = dr === 0 ? 0 : dr / Math.abs(dr);
+      const unitC = dc === 0 ? 0 : dc / Math.abs(dc);
+
+      for (let i = 0; i <= dist; i++) {
+        tutorialCells.push({
+            r: tutorialWord.startPos.r + i * unitR, 
+            c: tutorialWord.startPos.c + i * unitC,
+            delay: i * 0.3
+        });
+      }
+
+      if (unitR === 0 && unitC === 1) swipeText = "Swipe Right ➡️ to find " + tutorialWord.displayWord;
+      else if (unitR === 0 && unitC === -1) swipeText = "Swipe Left ⬅️ to find " + tutorialWord.displayWord;
+      else if (unitR === 1 && unitC === 0) swipeText = "Swipe Down ⬇️ to find " + tutorialWord.displayWord;
+      else if (unitR === -1 && unitC === 0) swipeText = "Swipe Up ⬆️ to find " + tutorialWord.displayWord;
+      else swipeText = "Swipe Diagonally 🪄 to find " + tutorialWord.displayWord;
+    }
+  }
+
+  const getTutorialCellDelay = (r: number, c: number) => {
+    const cell = tutorialCells.find(tc => tc.r === r && tc.c === c);
+    return cell ? cell.delay : null;
   };
 
   if (!gameLevel) return <div className="loading">Loading...</div>;
@@ -175,8 +320,17 @@ const App: React.FC = () => {
           <Trophy size={18} />
           <span>Level {levelNumber}</span>
         </div>
-        <h1>Word Quest</h1>
+        <div className="score-badge" style={{color: 'var(--text-main)', border: '1px solid var(--cell-border)'}}>
+          <Clock size={16} /> {formatTime(timeElapsed)}
+        </div>
         <div className="header-actions">
+          <button 
+            className="score-badge sound-toggle-btn" 
+            onClick={() => setShowEarnCoins(true)} 
+            style={{cursor: 'pointer', background: 'var(--primary)', color: 'white', border: 'none', display: 'flex', alignItems: 'center', gap: '4px'}}
+          >
+            <Coins size={18} /> {coins}
+          </button>
           <button 
             className="score-badge sound-toggle-btn" 
             onClick={() => {
@@ -192,6 +346,17 @@ const App: React.FC = () => {
           </button>
         </div>
       </header>
+
+      {levelNumber <= 3 && !levelComplete && (
+        <div style={{textAlign: 'center', padding: '0.5rem', color: 'var(--primary)', fontSize: '0.9rem', fontWeight: 600}}>
+          💡 {swipeText}
+        </div>
+      )}
+      {firstTimeHidden && !levelComplete && (
+        <div style={{textAlign: 'center', padding: '0.5rem', color: '#fb923c', fontSize: '0.9rem', fontWeight: 600}}>
+          🌟 Some letters are hidden by stars! Use hints if you get stuck.
+        </div>
+      )}
 
       <div className="word-list-container glass-card">
         {gameLevel.words.map((w, i) => (
@@ -216,10 +381,17 @@ const App: React.FC = () => {
           }}
         >
           {gameLevel.grid.map((row, r) => (
-            row.map((char, c) => (
+            row.map((char, c) => {
+              const foundColor = isCellFound(r, c);
+              const tutorialDelay = getTutorialCellDelay(r, c);
+              return (
               <div
                 key={`${r}-${c}`}
-                className={`cell ${isCellSelected(r, c) ? 'selected' : ''} ${isCellFound(r, c) ? 'found' : ''}`}
+                className={`cell ${isCellSelected(r, c) ? 'selected' : ''} ${foundColor ? 'found' : ''} ${tutorialDelay !== null ? 'tutorial-cell' : ''}`}
+                style={{
+                  ...(foundColor ? { backgroundColor: foundColor, color: 'white', borderColor: foundColor } : {}),
+                  ...(tutorialDelay !== null ? { animationDelay: `${tutorialDelay}s` } : {})
+                }}
                 onMouseDown={() => handleCellTouchStart(r, c)}
                 onMouseEnter={() => handleCellEnter(r, c)}
                 onTouchStart={(e) => {
@@ -239,7 +411,7 @@ const App: React.FC = () => {
               >
                 {char}
               </div>
-            ))
+            )})
           ))}
         </div>
       </div>
@@ -263,7 +435,7 @@ const App: React.FC = () => {
               <p className="hint-word-display">{hintWord.displayWord}</p>
               
               <div className="hint-reveal-area">
-                {revealedHint ? (
+                {hintWord.hintRevealed ? (
                   <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }}>
                     <p className="meaningText">{hintWord.meaning}</p>
                   </motion.div>
@@ -272,16 +444,17 @@ const App: React.FC = () => {
                 )}
               </div>
 
-              {!revealedHint ? (
-                <button className="hint-btn primary" onClick={() => {
-                  setRevealedHint(true);
-                  audioManager.playHintRevealed();
-                }}>
-                  <Lightbulb size={20} /> Get Hint
+              {!hintWord.hintRevealed ? (
+                <button className="hint-btn primary" onClick={handleGetHint}>
+                  <Lightbulb size={20} /> Get Hint <span style={{fontSize: '0.8rem'}}>(10 <Coins size={14}/>)</span>
+                </button>
+              ) : !hintWord.wordRevealed ? (
+                <button className="hint-btn secondary" onClick={handleRevealWord}>
+                  <Eye size={20} /> Reveal Word <span style={{fontSize: '0.8rem'}}>(20 <Coins size={14}/>)</span>
                 </button>
               ) : (
-                <button className="hint-btn secondary" onClick={() => autoSolve(hintWord.word)}>
-                  <Search size={20} /> Find Word
+                <button className="hint-btn" style={{background: 'var(--cell-found)', color: 'white'}} onClick={autoSolve}>
+                  <Search size={20} /> Find Word <span style={{fontSize: '0.8rem'}}>(30 <Coins size={14}/>)</span>
                 </button>
               )}
             </motion.div>
@@ -302,7 +475,32 @@ const App: React.FC = () => {
               <Trophy size={60} className="trophy-icon" />
               <h2>Fantastic!</h2>
               <p>You completed Level {levelNumber}</p>
-              <button className="next-level-btn" onClick={() => setLevelNumber(levelNumber + 1)}>
+              
+              <div style={{background: 'rgba(255,255,255,0.5)', padding: '1rem', borderRadius: 'var(--radius-sm)', margin: '1rem 0', textAlign: 'left'}}>
+                <div style={{display: 'flex', justifyContent: 'space-between', marginBottom: '4px'}}>
+                  <span>Level Clear</span>
+                  <strong>{levelRewards.base} <Coins size={14}/></strong>
+                </div>
+                {levelRewards.timeBonus > 0 && (
+                  <div style={{display: 'flex', justifyContent: 'space-between', marginBottom: '4px', color: 'var(--primary)'}}>
+                    <span>Time Bonus ({formatTime(timeElapsed)})</span>
+                    <strong>{levelRewards.timeBonus} <Coins size={14}/></strong>
+                  </div>
+                )}
+                <div style={{display: 'flex', justifyContent: 'space-between', borderTop: '1px solid var(--cell-border)', paddingTop: '4px', marginTop: '4px'}}>
+                  <strong>Total Earned</strong>
+                  <strong>{levelRewards.total} <Coins size={14}/></strong>
+                </div>
+              </div>
+              
+              <button className="hint-btn secondary" style={{marginTop: '1rem', display: 'flex', justifyContent: 'center'}} onClick={() => setShowAdPlaceholder(true)}>
+                <PlaySquare size={20} /> Get {multiplier}x Coins
+              </button>
+
+              <button className="next-level-btn" onClick={() => {
+                setLevelNumber(levelNumber + 1);
+                setShowAdPlaceholder(false);
+              }}>
                 Next Level <ChevronRight />
               </button>
             </motion.div>
@@ -424,6 +622,63 @@ const App: React.FC = () => {
             </motion.div>
           </div>
         )}
+
+        {showEarnCoins && (
+          <div className="modal-overlay" style={{zIndex: 3000}}>
+            <motion.div className="modal-content glass-card" initial={{ scale: 0.9 }} animate={{ scale: 1 }}>
+              <button className="close-btn" onClick={() => setShowEarnCoins(false)}><X /></button>
+              <h3>Out of Coins?</h3>
+              <p>Watch a short video to earn 50 coins!</p>
+              <button className="hint-btn primary" style={{marginTop: '1rem', display: 'flex', justifyContent: 'center'}} onClick={() => { setShowEarnCoins(false); setShowAdPlaceholder(true); }}>
+                <PlaySquare size={20} /> Watch Ad
+              </button>
+            </motion.div>
+          </div>
+        )}
+
+        {showAdPlaceholder && (
+          <div className="modal-overlay" style={{zIndex: 4000, background: 'rgba(0,0,0,0.9)'}}>
+            <motion.div className="modal-content" initial={{ opacity: 0 }} animate={{ opacity: 1 }} style={{color: 'white'}}>
+              <h2>[ Video Ad Placeholder ]</h2>
+              <p style={{margin: '2rem 0'}}>Imagine a very engaging ad here...</p>
+              <button className="hint-btn primary" style={{marginTop: '2rem'}} onClick={() => {
+                setShowAdPlaceholder(false);
+                if (levelComplete) {
+                  setCoins(prev => prev + (50 * multiplier)); 
+                } else {
+                  setCoins(prev => prev + 50);
+                }
+              }}>
+                Close & Claim Reward
+              </button>
+            </motion.div>
+          </div>
+        )}
+
+        {wordAdjective && (
+          <motion.div
+            initial={{ opacity: 0, y: 50, scale: 0.5 }}
+            animate={{ opacity: 1, y: 0, scale: 1.2 }}
+            exit={{ opacity: 0, y: -50, scale: 0.8 }}
+            style={{
+              position: 'fixed',
+              top: '40%',
+              left: '50%',
+              marginLeft: '-100px', // Quick centering approx
+              width: '200px',
+              textAlign: 'center',
+              zIndex: 1000,
+              color: wordAdjective.isDifficult ? '#fbbf24' : '#34d399',
+              textShadow: '0px 2px 8px rgba(0,0,0,0.4)',
+              fontWeight: 900,
+              fontSize: '2.5rem',
+              pointerEvents: 'none'
+            }}
+          >
+            {wordAdjective.adj}
+          </motion.div>
+        )}
+
         {showExitConfirmation && (
           <motion.div 
             className="modal-overlay"
@@ -543,6 +798,17 @@ const App: React.FC = () => {
           background: var(--cell-found);
           color: white;
           box-shadow: none;
+        }
+
+        @keyframes tutorialPulse {
+          0% { transform: scale(1); box-shadow: 0 0 0px rgba(52, 211, 153, 0); }
+          50% { transform: scale(1.1); box-shadow: 0 0 15px rgba(52, 211, 153, 0.8); background-color: rgba(52, 211, 153, 0.2); z-index: 10; color: var(--primary); }
+          100% { transform: scale(1); box-shadow: 0 0 0px rgba(52, 211, 153, 0); }
+        }
+        .tutorial-cell {
+          animation: tutorialPulse 2s infinite;
+          border: 2px dashed #34d399;
+          position: relative;
         }
         
         .modal-overlay {
